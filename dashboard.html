@@ -244,7 +244,7 @@ function showMe() {
 async function logout() { try { await api("/api/logout", { method: "POST", body: "{}" }); } catch (e) {} me = null; isOwner = devUnlocked = false; location.hash = "#/"; viewLogin(); }
 
 /* ---------------------------------------------------------------- server shell + tabs */
-const TABS = [["overview", "Overview"], ["analytics", "Analytics"], ["panels", "Panels"], ["settings", "Settings"]];
+const TABS = [["overview", "Overview"], ["analytics", "Analytics"], ["panels", "Panels"], ["watchlist", "Watchlist"], ["settings", "Settings"]];
 let current = null;
 
 async function openGuild(id, tab) {
@@ -267,6 +267,7 @@ async function openGuild(id, tab) {
     if (tab === "overview") renderOverview(body, ov);
     else if (tab === "analytics") await renderAnalytics(body, id, 30);
     else if (tab === "panels") await renderPanels(body, id);
+    else if (tab === "watchlist") await renderWatchlist(body, id);
     else await renderSettings(body, id);
   } catch (e) { clear(body).append(banner("err", e.message)); }
 }
@@ -362,6 +363,41 @@ function pnPreview(p, reply) {
   return box;
 }
 
+const KIND_LABEL = { nuker: "☢️ Nuker", suspicious: "🟠 Suspicious", other: "👁️ Other" };
+const WATCH_ACTION = { alert: "Staff get an alert", quarantine: "They're held in quarantine", kick: "They're kicked", ban: "They're banned" };
+async function renderWatchlist(box, id) {
+  const d = await api(`/api/guilds/${id}/watchlist`);
+  let list = d.entries;
+  const view = h("div");
+  box.append(view);
+  function show(note, bad) {
+    clear(view);
+    const idIn = h("input", { type: "text", inputmode: "numeric", maxlength: 20, placeholder: "Discord user ID", "aria-label": "Discord user ID" });
+    const reasonIn = h("input", { type: "text", maxlength: 300, placeholder: "Why are they here?", "aria-label": "Reason" });
+    const kindSel = h("select", { "aria-label": "Kind" }, Object.entries(KIND_LABEL).map(([v, l]) => h("option", { value: v, selected: v === "suspicious" }, l)));
+    const addBtn = h("button", { class: "primary" }, "Add to watchlist");
+    addBtn.onclick = async () => {
+      addBtn.disabled = true; addBtn.textContent = "Adding…";
+      try {
+        const r = await api(`/api/guilds/${id}/watchlist`, { method: "POST", body: JSON.stringify({ user_id: idIn.value, reason: reasonIn.value, kind: kindSel.value }) });
+        list = [r.entry, ...list.filter((x) => x.user_id !== r.entry.user_id)]; show(r.entry.name + " is on the watchlist.");
+      } catch (e) { show(e.message, true); }
+    };
+    add(view, note ? banner(bad ? "err" : "ok", note) : null,
+      h("h2", { style: "margin:0 0 6px" }, "Watchlist"),
+      h("p", { class: "muted", style: "margin:0 0 12px" }, "People you want staff to know about the moment they join. When someone here joins: " + (WATCH_ACTION[d.action] || "staff get an alert") + ". Change that in Settings → Anti-raid. Anyone who triggers anti-nuke is added automatically."),
+      d.enabled ? null : banner("err", "The Anti-raid module is switched off in this server, so nobody will be alerted. Turn it on in Settings → Modules."),
+      h("div", { class: "card" }, h("div", { class: "row", style: "flex-wrap:wrap;gap:8px" }, idIn, kindSel, reasonIn, addBtn),
+        h("p", { class: "muted", style: "margin:8px 0 0;font-size:.85rem" }, "To find an ID: turn on Developer Mode in Discord's advanced settings, then right-click the person → Copy User ID.")),
+      list.length ? h("div", { style: "margin-top:12px" }, list.map((e) => h("div", { class: "card", style: "margin-bottom:8px" },
+        h("div", { class: "row", style: "justify-content:space-between;gap:10px" },
+          h("div", null, h("b", null, e.name), " ", h("span", { class: "muted" }, (KIND_LABEL[e.kind] || KIND_LABEL.other) + (e.in_server ? " · in the server now" : ""))),
+          h("button", { onclick: async (ev) => { ev.target.disabled = true; try { await api(`/api/guilds/${id}/watchlist/${e.user_id}/delete`, { method: "POST", body: "{}" }); list = list.filter((x) => x.user_id !== e.user_id); show(e.name + " was removed."); } catch (er) { show(er.message, true); } } }, "Remove")),
+        h("p", { style: "margin:6px 0 0" }, e.reason), h("p", { class: "muted", style: "margin:4px 0 0;font-size:.85rem" }, "ID " + e.user_id + " · added by " + e.added_by + " · " + new Date(e.added_at * 1000).toLocaleDateString()))))
+        : h("div", { class: "card", style: "margin-top:12px" }, h("p", { style: "margin:0" }, "Nobody is on the watchlist yet.")));
+  }
+  show();
+}
 async function renderPanels(box, id) {
   const d = await api(`/api/guilds/${id}/panels`);
   const L = d.limits;
@@ -369,11 +405,43 @@ async function renderPanels(box, id) {
   box.append(view);
   let list = d.panels;
 
+  const TEMPLATES = [
+    { name: "Welcome", desc: "A greeting with a dropdown and a link.", use: () => JSON.parse(JSON.stringify(d.starter)) },
+    { name: "Rules", desc: "Server rules, one dropdown entry per section.", use: () => ({ name: "Server rules", accent: "#E5484D", blocks: [
+      { type: "header", text: "## 📜 Server rules\nPlease read these before you chat.", thumb: "" }, { type: "divider", large: false },
+      { type: "select", placeholder: "Pick a section", options: [
+        { label: "Be respectful", description: "How we treat each other", emoji: "🤝", title: "Be respectful", text: "No harassment, hate or personal attacks.", image: "" },
+        { label: "No spam", description: "Ads, floods and links", emoji: "🚫", title: "No spam", text: "No advertising, message floods or unrelated links.", image: "" },
+        { label: "Staff decisions", description: "If you disagree", emoji: "🛡️", title: "Staff decisions", text: "Moderators have the final say. Open a ticket to appeal.", image: "" }] }] }) },
+    { name: "Support & FAQ", desc: "Answers to common questions plus a contact button.", use: () => ({ name: "Help & FAQ", accent: "#3B82F6", blocks: [
+      { type: "header", text: "## ❓ Help centre\nPick a question below. The answer is only shown to you.", thumb: "" }, { type: "divider", large: false },
+      { type: "select", placeholder: "Choose a question", options: [
+        { label: "How do I get help?", description: "Talk to staff", emoji: "💬", title: "Getting help", text: "Open a ticket and a staff member will reply as soon as they can.", image: "" },
+        { label: "How do I report someone?", description: "Report a rule break", emoji: "🚨", title: "Reporting", text: "Open a ticket with screenshots and the person's name.", image: "" }] },
+      { type: "links", buttons: [{ label: "Our website", url: "https://example.com" }] }] }) },
+    { name: "Roleplay server hub", desc: "For RP communities: info, departments and join links.", use: () => ({ name: "Server hub", accent: "#9628AA", blocks: [
+      { type: "header", text: "## 🏙️ Welcome to the city\nEverything you need to get started.", thumb: "" }, { type: "divider", large: true },
+      { type: "select", placeholder: "Explore the community", options: [
+        { label: "How to join", description: "Start roleplaying", emoji: "🚓", title: "How to join", text: "Read the rules, then join the in-game server using the buttons below.", image: "" },
+        { label: "Departments", description: "Jobs and applications", emoji: "📋", title: "Departments", text: "List your departments and how to apply here.", image: "" },
+        { label: "Staff team", description: "Who runs things", emoji: "⭐", title: "Staff team", text: "Introduce your staff team here.", image: "" }] },
+      { type: "links", buttons: [{ label: "Join the game", url: "https://example.com" }, { label: "Discord invite", url: "https://example.com" }] }] }) },
+    { name: "Blank", desc: "One text block. Build it your own way.", use: () => ({ name: "New panel", accent: "#7C5CFF", blocks: [{ type: "text", text: "Write something here.", }] }) },
+  ];
+  function pickTemplate() {
+    clear(view);
+    add(view, h("h2", { style: "margin:0 0 6px" }, "Start from a template"),
+      h("p", { class: "muted", style: "margin:0 0 16px" }, "You can change everything afterwards."),
+      h("div", { class: "grid" }, TEMPLATES.map((t) => h("button", { class: "sv", onclick: () => edit({ id: null, ...t.use(), channel_id: null, posted: false }) },
+        h("div", { class: "ic", "aria-hidden": "true" }, "▤"), h("div", null, h("b", null, t.name), h("span", null, t.desc))))),
+      h("div", { class: "row", style: "margin-top:14px" }, h("button", { onclick: () => showList() }, "Back")));
+  }
+
   function showList(note) {
     clear(view);
     add(view, note ? banner("ok", note) : null,
       h("div", { class: "row", style: "justify-content:space-between;margin-bottom:6px" }, h("h2", { style: "margin:0" }, "Panels"),
-        h("button", { class: "primary", disabled: list.length >= L.panels, onclick: () => edit({ id: null, ...JSON.parse(JSON.stringify(d.starter)), channel_id: null, posted: false }) }, "+ New panel")),
+        h("button", { class: "primary", disabled: list.length >= L.panels, onclick: () => pickTemplate() }, "+ New panel")),
       h("p", { class: "muted", style: "margin:0 0 16px" }, "Pretty messages with pictures, a dropdown that answers privately, and link buttons. Design one here, then post it to any channel."),
       d.enabled ? null : banner("err", "The Panels module is switched off in this server (Settings → Modules). Dropdowns won't answer until you turn it on."),
       list.length ? h("div", { class: "grid" }, list.map((p) => h("button", { class: "sv", onclick: () => edit(JSON.parse(JSON.stringify(p))) },
