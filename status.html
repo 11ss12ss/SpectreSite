@@ -73,18 +73,21 @@ h2 { font:700 1.25rem/1.2 var(--font); margin:0 0 14px; }
 <script>
 (() => {
   const API = "https://api.spectrebot.org", $ = (id) => document.getElementById(id);
-  const hist = []; let pass = 0;
+  const hist = []; let checking = false;
   async function check() {
+    if (checking) return;
+    checking = true;
     const t0 = performance.now(); let ok = false, ms = null;
-    try { const r = await fetch(API + "/health", { cache: "no-store" }); const j = await r.json(); ms = Math.round(performance.now() - t0); ok = r.ok && j.ok; } catch (e) { ok = false; }
-    hist.push(ok); if (hist.length > 30) hist.shift(); if (ok) pass++;
+    try { const r = await fetch(API + "/health", { cache: "no-store" }); const j = await r.json(); ms = Math.round(performance.now() - t0); ok = r.ok && j.ok === true; } catch (e) { ok = false; }
+    hist.push(ok); if (hist.length > 30) hist.shift();
     $("dot").className = "dot " + (ok ? "up" : "down");
     $("head").textContent = ok ? "All good: Spectre is up" : "Spectre isn't answering";
     $("sub").textContent = ok ? "The web server replied normally." : "The web server didn't reply. It may be restarting. Try again in a minute.";
-    $("ms").textContent = ok ? ms + " ms" : "-"; $("up").textContent = pass + " of " + hist.length;
+    $("ms").textContent = ok ? ms + " ms" : "-"; $("up").textContent = hist.filter(Boolean).length + " of " + hist.length;
     $("last").textContent = new Date().toLocaleTimeString();
     $("bars").replaceChildren(...hist.map((v) => { const i = document.createElement("i"); i.className = v ? "up" : "down"; return i; }));
     document.title = (ok ? "Up" : "Down") + " | Spectre status";
+    checking = false;
   }
   check(); setInterval(check, 30000);
 })();
